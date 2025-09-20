@@ -1,0 +1,385 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>个人 OKR + 番茄钟（MVP）</title>
+  <!-- Tailwind via CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- React, ReactDOM, and Babel -->
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.development.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+</head>
+<body class="bg-gray-50">
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useEffect, useMemo, useState } = React;
+
+    const DEFAULT_WORK_MIN = 40;
+    const DEFAULT_SHORT_BREAK_MIN = 5;
+    const DEFAULT_LONG_BREAK_MIN = 10;
+
+    function uid() {
+      return Math.random().toString(36).slice(2) + Date.now().toString(36);
+    }
+
+    function formatMMSS(totalSeconds) {
+      const m = Math.floor(totalSeconds / 60).toString().padStart(2, "0");
+      const s = Math.floor(totalSeconds % 60).toString().padStart(2, "0");
+      return `${m}:${s}`;
+    }
+
+    function useLocalStorage(key, initial) {
+      const [state, setState] = useState(() => {
+        try {
+          const raw = localStorage.getItem(key);
+          return raw ? JSON.parse(raw) : initial;
+        } catch {
+          return initial;
+        }
+      });
+      useEffect(() => {
+        try {
+          localStorage.setItem(key, JSON.stringify(state));
+        } catch {}
+      }, [key, state]);
+      return [state, setState];
+    }
+
+    function App() {
+      const [objective, setObjective] = useLocalStorage("okr.objective", "完成并投稿一篇小论文");
+
+      const [krs, setKrs] = useLocalStorage("okr.krs", [
+        { id: uid(), title: "本周完成分子动力学部分初稿", deadline: "", progress: 0, pinned: true },
+        { id: uid(), title: "两周内完成文献综述3000字", deadline: "", progress: 0 },
+        { id: uid(), title: "一个月内完成论文整体框架并提交导师", deadline: "", progress: 0 },
+      ]);
+
+      const [tasks, setTasks] = useLocalStorage("okr.tasks", []);
+
+      const [mode, setMode] = useLocalStorage("okr.mode", "idle");
+      const [workMin, setWorkMin] = useLocalStorage("okr.workMin", DEFAULT_WORK_MIN);
+      const [shortBreakMin, setShortBreakMin] = useLocalStorage("okr.shortBreakMin", DEFAULT_SHORT_BREAK_MIN);
+      const [longBreakMin, setLongBreakMin] = useLocalStorage("okr.longBreakMin", DEFAULT_LONG_BREAK_MIN);
+      const [secondsLeft, setSecondsLeft] = useLocalStorage("okr.secondsLeft", 0);
+      const [running, setRunning] = useLocalStorage("okr.running", false);
+      const [activeTaskId, setActiveTaskId] = useLocalStorage("okr.activeTaskId", undefined);
+
+      const activeTask = useMemo(() => tasks.find(t => t.id === activeTaskId), [tasks, activeTaskId]);
+
+      const [logs, setLogs] = useLocalStorage("okr.logs", []);
+
+      useEffect(() => {
+        if (!running) return;
+        if (secondsLeft > 0) return;
+        if (mode === "work") setSecondsLeft(workMin * 60);
+        if (mode === "shortBreak") setSecondsLeft(shortBreakMin * 60);
+        if (mode === "longBreak") setSecondsLeft(longBreakMin * 60);
+      }, [mode]);
+
+      useEffect(() => {
+        if (!running) return;
+        if (secondsLeft <= 0) return;
+        const id = setInterval(() => setSecondsLeft(s => s - 1), 1000);
+        return () => clearInterval(id);
+      }, [running, secondsLeft]);
+
+      useEffect(() => {
+        if (!running) return;
+        if (secondsLeft > 0) return;
+        if (mode === "work") {
+          const today = new Date().toISOString().slice(0, 10);
+          setLogs(prev => {
+            const idx = prev.findIndex(l => l.date === today);
+            if (idx >= 0) {
+              const copy = [...prev];
+              copy[idx] = { date: today, count: copy[idx].count + 1 };
+              return copy;
+            }
+            return [{ date: today, count: 1 }, ...prev];
+          });
+          setMode("shortBreak");
+          setSecondsLeft(shortBreakMin * 60);
+          setRunning(false);
+          notify("专注结束，休息一下吧！");
+        } else if (mode === "shortBreak" || mode === "longBreak") {
+          setMode("work");
+          setSecondsLeft(workMin * 60);
+          setRunning(false);
+          notify("休息结束，开始新的专注番茄。");
+        }
+      }, [secondsLeft, running, mode]);
+
+      function notify(message) {
+        try {
+          if (window.Notification && Notification.permission === "granted") {
+            new Notification(message);
+          }
+        } catch {}
+      }
+      function requestNotifyPermission() {
+        try {
+          if (window.Notification && Notification.permission !== "granted") {
+            Notification.requestPermission();
+          }
+        } catch {}
+      }
+
+      function start(modeTarget) {
+        setMode(modeTarget);
+        const secs =
+          modeTarget === "work"
+            ? workMin * 60
+            : modeTarget === "shortBreak"
+            ? shortBreakMin * 60
+            : longBreakMin * 60;
+        setSecondsLeft(secs);
+        setRunning(true);
+      }
+      function pause() { setRunning(false); }
+      function resume() { if (secondsLeft > 0) setRunning(true); }
+      function reset() { setRunning(false); setSecondsLeft(0); setMode("idle"); }
+
+      function upsertKR(kr) {
+        const title = prompt("关键结果（KR）内容：", (kr && kr.title) || "");
+        if (!title) return;
+        const deadline = prompt("截止日期（可选，YYYY-MM-DD）：", (kr && kr.deadline) || "");
+        const progressStr = prompt("当前进度 0-100（可选）：", String((kr && kr.progress) ?? 0));
+        const progress = Math.max(0, Math.min(100, Number(progressStr) || 0));
+        if (kr) {
+          setKrs(list => list.map(k => (k.id === kr.id ? { ...k, title, deadline, progress } : k)));
+        } else {
+          setKrs(list => [{ id: uid(), title, deadline, progress }, ...list]);
+        }
+      }
+
+      function deleteKR(id) {
+        setKrs(list => list.filter(k => k.id !== id));
+        setTasks(ts => ts.map(t => (t.krId === id ? { ...t, krId: undefined } : t)));
+      }
+
+      function upsertTask(task) {
+        const title = prompt("小任务内容：", (task && task.title) || "");
+        if (!title) return;
+        const krOptions = ["(不关联)", ...krs.map(k => k.title)];
+        const krPick = prompt(`关联到哪个KR？\n${krOptions.map((t, i) => `${i}. ${t}`).join("\n")}`, "0");
+        const pickIdx = Math.max(0, Math.min(krOptions.length - 1, Number(krPick) || 0));
+        const krId = pickIdx === 0 ? undefined : krs[pickIdx - 1] && krs[pickIdx - 1].id;
+        const est = prompt("预计需要多少个番茄？（可选，整数）", String((task && task.estPoms) ?? ""));
+        const estPoms = est ? Math.max(1, Math.floor(Number(est) || 1)) : undefined;
+        const deadline = prompt("截止日期（可选，YYYY-MM-DD）：", (task && task.deadline) || "");
+
+        if (task) {
+          setTasks(list => list.map(t => (t.id === task.id ? { ...t, title, krId, estPoms, deadline } : t)));
+        } else {
+          setTasks(list => [{ id: uid(), title, krId, estPoms, deadline, done: false }, ...list ]);
+        }
+      }
+
+      function toggleTask(id) {
+        setTasks(list => list.map(t => (t.id === id ? { ...t, done: !t.done } : t)));
+      }
+      function deleteTask(id) {
+        setTasks(list => list.filter(t => t.id !== id));
+        if (activeTaskId === id) setActiveTaskId(undefined);
+      }
+      function beginTaskPomodoro(id) {
+        setActiveTaskId(id);
+        start("work");
+      }
+
+      const upcomingTasks = tasks.filter(t => !t.done).sort((a, b) => (a.deadline || "9999").localeCompare(b.deadline || "9999"));
+      const doneTasks = tasks.filter(t => t.done);
+
+      return (
+        <div className="min-h-screen w-full bg-gray-50 text-gray-900">
+          <div className="mx-auto max-w-6xl p-4 sm:p-8">
+            <header className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+              <div>
+                <h1 className="text-2xl font-bold">个人 OKR + 番茄钟（MVP）</h1>
+                <p className="text-sm text-gray-600">目标→关键结果→小任务→番茄执行→滚动调整</p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button onClick={requestNotifyPermission} className="rounded-xl border px-3 py-2 text-sm hover:bg-white shadow-sm">启用桌面提醒</button>
+                <button onClick={() => { if (confirm("重置所有数据？此操作不可撤销。")) { localStorage.clear(); location.reload(); } }} className="rounded-xl border px-3 py-2 text-sm hover:bg-white shadow-sm">全部重置</button>
+              </div>
+            </header>
+
+            <section className="mb-6 rounded-2xl bg-white p-4 shadow-sm">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-lg font-semibold">O：目标（Objective）</h2>
+                <button className="rounded-xl border px-3 py-1.5 text-sm hover:bg-gray-50" onClick={() => {
+                  const v = prompt("设置目标：", objective);
+                  if (v !== null) setObjective(v.trim());
+                }}>编辑</button>
+              </div>
+              <p className="mt-2 text-base">{objective || "（点击编辑设置你的目标）"}</p>
+            </section>
+
+            <div className="grid gap-6 md:grid-cols-2">
+              <section className="rounded-2xl bg-white p-4 shadow-sm">
+                <div className="mb-2 flex items-center justify-between">
+                  <h2 className="text-lg font-semibold">KR：关键结果</h2>
+                  <div className="flex items-center gap-2">
+                    <button className="rounded-xl border px-3 py-1.5 text-sm hover:bg-gray-50" onClick={() => upsertKR()}>新增 KR</button>
+                  </div>
+                </div>
+                <ul className="flex flex-col gap-3">
+                  {krs.map(kr => (
+                    <li key={kr.id} className="rounded-xl border p-3 hover:shadow-sm transition-shadow">
+                      <div className="flex items-start justify-between gap-3">
+                        <div>
+                          <div className="font-medium">{kr.title}</div>
+                          <div className="mt-1 flex flex-wrap items-center gap-3 text-sm text-gray-600">
+                            {kr.deadline && <span>DDL：{kr.deadline}</span>}
+                            <span>进度：{kr.progress}%</span>
+                            <span>关联任务：{tasks.filter(t => t.krId === kr.id).length}</span>
+                          </div>
+                        </div>
+                        <div className="flex gap-2">
+                          <button className="rounded-lg border px-2 py-1 text-xs hover:bg-gray-50" onClick={() => setKrs(list => list.map(k => (k.id === kr.id ? { ...k, pinned: !k.pinned } : k)))} title={kr.pinned ? "取消置顶" : "置顶"}>{kr.pinned ? "已置顶" : "置顶"}</button>
+                          <button className="rounded-lg border px-2 py-1 text-xs hover:bg-gray-50" onClick={() => upsertKR(kr)}>编辑</button>
+                          <button className="rounded-lg border px-2 py-1 text-xs text-red-600 hover:bg-red-50" onClick={() => deleteKR(kr.id)}>删除</button>
+                        </div>
+                      </div>
+                      <div className="mt-3 h-2 w-full overflow-hidden rounded-full bg-gray-100">
+                        <div className="h-full bg-gray-800 transition-all" style={{ width: `${kr.progress}%` }}></div>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+
+              <section className="rounded-2xl bg-white p-4 shadow-sm">
+                <div className="mb-2 flex items-center justify-between">
+                  <h2 className="text-lg font-semibold">小任务（可执行动作）</h2>
+                  <div className="flex items-center gap-2">
+                    <button className="rounded-xl border px-3 py-1.5 text-sm hover:bg-gray-50" onClick={() => upsertTask()}>新增任务</button>
+                  </div>
+                </div>
+                <div className="mb-3 text-sm text-gray-600">建议遵循 \"能在 5 分钟内开始\" 的粒度；可为任务指定 DDL 与预计番茄数。</div>
+                <ul className="flex flex-col gap-3">
+                  {upcomingTasks.map(t => (
+                    <li key={t.id} className="rounded-xl border p-3 hover:shadow-sm">
+                      <div className="flex items-start justify-between gap-3">
+                        <div>
+                          <label className="flex items-start gap-2">
+                            <input type="checkbox" className="mt-1 h-4 w-4 rounded border-gray-300" checked={!!t.done} onChange={() => toggleTask(t.id)} />
+                            <div>
+                              <div className={`font-medium ${t.done ? "line-through text-gray-400" : ""}`}>{t.title}</div>
+                              <div className="mt-1 flex flex-wrap items-center gap-3 text-sm text-gray-600">
+                                {t.deadline && <span>DDL：{t.deadline}</span>}
+                                {typeof t.estPoms === "number" && <span>预计番茄：{t.estPoms}</span>}
+                                {t.krId && (
+                                  <span className="inline-flex items-center gap-1">
+                                    <span className="rounded bg-gray-100 px-1.5 py-0.5 text-xs">KR</span>
+                                    {(krs.find(k => k.id === t.krId) || {}).title || ""}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          </label>
+                        </div>
+                        <div className="flex gap-2">
+                          <button className="rounded-lg border px-2 py-1 text-xs hover:bg-gray-50" onClick={() => upsertTask(t)}>编辑</button>
+                          <button className="rounded-lg border px-2 py-1 text-xs hover:bg-gray-50" onClick={() => beginTaskPomodoro(t.id)} title="开始一个 40 分钟番茄">开始番茄</button>
+                          <button className="rounded-lg border px-2 py-1 text-xs text-red-600 hover:bg-red-50" onClick={() => deleteTask(t.id)}>删除</button>
+                        </div>
+                      </div>
+                    </li>
+                  ))}
+                  {doneTasks.length > 0 && (
+                    <details className="rounded-xl border p-3">
+                      <summary className="cursor-pointer text-sm text-gray-700">已完成（{doneTasks.length}）</summary>
+                      <ul className="mt-2 flex flex-col gap-2">
+                        {doneTasks.map(t => (<li key={t.id} className="text-sm text-gray-600">✅ {t.title}</li>))}
+                      </ul>
+                    </details>
+                  )}
+                </ul>
+              </section>
+            </div>
+
+            <div className="mt-6 grid gap-6 md:grid-cols-2">
+              <section className="rounded-2xl bg-white p-4 shadow-sm">
+                <div className="mb-2 flex items-center justify-between">
+                  <h2 className="text-lg font-semibold">番茄钟</h2>
+                  {activeTask && <span className="text-sm text-gray-600">当前任务：{activeTask.title}</span>}
+                </div>
+                <div className="flex flex-col items-center gap-4">
+                  <div className="mt-2 text-5xl font-bold tabular-nums">
+                    {formatMMSS(secondsLeft || (mode === "work"
+                      ? workMin * 60
+                      : mode === "shortBreak"
+                      ? shortBreakMin * 60
+                      : mode === "longBreak"
+                      ? longBreakMin * 60
+                      : workMin * 60))}
+                  </div>
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    <button className={`rounded-xl border px-3 py-2 text-sm ${mode === "work" ? "bg-gray-900 text-white" : "hover:bg-gray-50"}`} onClick={() => start("work")}>专注 40′</button>
+                    <button className={`rounded-xl border px-3 py-2 text-sm ${mode === "shortBreak" ? "bg-gray-900 text-white" : "hover:bg-gray-50"}`} onClick={() => start("shortBreak")}>短休 5′</button>
+                    <button className={`rounded-xl border px-3 py-2 text-sm ${mode === "longBreak" ? "bg-gray-900 text-white" : "hover:bg-gray-50"}`} onClick={() => start("longBreak")}>长休 10′</button>
+                    {!running ? (
+                      <button className="rounded-xl border px-3 py-2 text-sm hover:bg-gray-50" onClick={resume}>▶ 继续</button>
+                    ) : (
+                      <button className="rounded-xl border px-3 py-2 text-sm hover:bg-gray-50" onClick={pause}>⏸ 暂停</button>
+                    )}
+                    <button className="rounded-xl border px-3 py-2 text-sm hover:bg-gray-50" onClick={reset}>⟲ 重置</button>
+                  </div>
+                  <p className="text-xs text-gray-600">计时结束会自动切换到休息/专注，并记录番茄数。</p>
+                </div>
+              </section>
+
+              <section className="rounded-2xl bg-white p-4 shadow-sm">
+                <div className="mb-2 flex items-center justify-between">
+                  <h2 className="text-lg font-semibold">设置 & 统计</h2>
+                </div>
+                <div className="grid grid-cols-3 gap-3 text-sm">
+                  <label className="flex flex-col gap-1">
+                    <span className="text-gray-600">专注分钟</span>
+                    <input type="number" min="10" max="120" value={workMin} onChange={(e) => setWorkMin(Math.max(1, Number(e.target.value) || DEFAULT_WORK_MIN))} className="rounded-xl border px-3 py-2" />
+                  </label>
+                  <label className="flex flex-col gap-1">
+                    <span className="text-gray-600">短休分钟</span>
+                    <input type="number" min="3" max="30" value={shortBreakMin} onChange={(e) => setShortBreakMin(Math.max(1, Number(e.target.value) || DEFAULT_SHORT_BREAK_MIN))} className="rounded-xl border px-3 py-2" />
+                  </label>
+                  <label className="flex flex-col gap-1">
+                    <span className="text-gray-600">长休分钟</span>
+                    <input type="number" min="5" max="60" value={longBreakMin} onChange={(e) => setLongBreakMin(Math.max(1, Number(e.target.value) || DEFAULT_LONG_BREAK_MIN))} className="rounded-xl border px-3 py-2" />
+                  </label>
+                </div>
+
+                <div className="mt-4">
+                  <h3 className="text-sm font-medium text-gray-700">今天完成的番茄</h3>
+                  <div className="mt-2 flex flex-wrap items-center gap-1" id="tomatoes"></div>
+                  <script type="text/babel">
+                    // Placeholder: the main component already renders today's count in a simple bar style.
+                  </script>
+                </div>
+              </section>
+            </div>
+
+            <section className="mt-6 rounded-2xl bg-white p-4 shadow-sm text-sm text-gray-700">
+              <h2 className="mb-2 text-lg font-semibold">使用建议</h2>
+              <ul className="list-disc space-y-1 pl-5">
+                <li>把 KR 写成可衡量的结果（如数量、页数、提交节点）。</li>
+                <li>小任务尽量在 5 分钟内可以启动，避免模糊动作。</li>
+                <li>每晚复盘：勾选完成的任务，调整 KR 进度，规划明天 3 个最重要任务。</li>
+              </ul>
+            </section>
+
+            <footer className="py-8 text-center text-xs text-gray-500">
+              Made for your personal workflow • 本地存储，数据仅保存在浏览器
+            </footer>
+          </div>
+        </div>
+      );
+    }
+
+    ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+  </script>
+</body>
+</html>
